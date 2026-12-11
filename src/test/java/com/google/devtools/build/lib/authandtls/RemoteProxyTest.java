@@ -15,9 +15,17 @@
 package com.google.devtools.build.lib.authandtls;
 
 import static com.google.common.truth.Truth.assertThat;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 
+import com.google.auth.Credentials;
+import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
+import java.net.URI;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -107,5 +115,82 @@ public final class RemoteProxyTest {
   private static void assertUnsupported(String value, String message) {
     IOException e = assertThrows(IOException.class, () -> RemoteProxy.parse(value));
     assertThat(e).hasMessageThat().contains(message);
+  }
+
+  /** Credentials that return fixed headers for one URI. */
+  private static Credentials headersFor(URI uri, Map<String, List<String>> headers) {
+    return new Credentials() {
+      @Override
+      public String getAuthenticationType() {
+        return "test";
+      }
+
+      @Override
+      public Map<String, List<String>> getRequestMetadata(URI requested) {
+        return requested.equals(uri) ? headers : ImmutableMap.of();
+      }
+
+      @Override
+      public boolean hasRequestMetadata() {
+        return true;
+      }
+
+      @Override
+      public boolean hasRequestMetadataOnly() {
+        return true;
+      }
+
+      @Override
+      public void refresh() {}
+    };
+  }
+
+  @Test
+  public void proxyCredentials_useOnlyProxyAuthorization() throws Exception {
+    URI proxy = URI.create("http://proxy:3128");
+    assertThat(
+            ProxyCredentials.fromCredentials(
+                    headersFor(
+                        proxy,
+                        ImmutableMap.of(
+                            "Authorization", ImmutableList.of("Bearer not-for-the-proxy"),
+                            "proxy-authorization", ImmutableList.of("Bearer for-the-proxy"))))
+                .proxyAuthorization(proxy))
+        .isEqualTo("Bearer for-the-proxy");
+    assertThat(
+            ProxyCredentials.fromCredentials(
+                    headersFor(
+                        proxy,
+                        ImmutableMap.of("Authorization", ImmutableList.of("Bearer not-for-it"))))
+                .proxyAuthorization(proxy))
+        .isNull();
+  }
+
+  @Test
+  public void http_uriHasNoCredentials() throws Exception {
+    assertThat(((RemoteProxy.Http) RemoteProxy.parse("http://alice:pw@proxy:3128")).uri())
+        .isEqualTo(URI.create("http://proxy:3128"));
+    assertThat(((RemoteProxy.Http) RemoteProxy.parse("http://proxy")).uri())
+        .isEqualTo(URI.create("http://proxy:80"));
+  }
+
+  @Test
+  public void http_proxyAuthorization_urlCredentialsWinOverTheHelper() throws Exception {
+    ProxyCredentials helper = uri -> "Basic " + base64("helper:pw");
+    assertThat(
+            ((RemoteProxy.Http) RemoteProxy.parse("http://alice:secret@proxy:3128"))
+                .proxyAuthorization(helper))
+        .isEqualTo("Basic " + base64("alice:secret"));
+    assertThat(
+            ((RemoteProxy.Http) RemoteProxy.parse("http://proxy:3128")).proxyAuthorization(helper))
+        .isEqualTo("Basic " + base64("helper:pw"));
+    assertThat(
+            ((RemoteProxy.Http) RemoteProxy.parse("http://proxy:3128"))
+                .proxyAuthorization(ProxyCredentials.NONE))
+        .isNull();
+  }
+
+  private static String base64(String value) {
+    return Base64.getEncoder().encodeToString(value.getBytes(UTF_8));
   }
 }

@@ -45,6 +45,7 @@ import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.authandtls.AuthAndTLSOptions;
 import com.google.devtools.build.lib.authandtls.CallCredentialsProvider;
 import com.google.devtools.build.lib.authandtls.GoogleAuthUtils;
+import com.google.devtools.build.lib.authandtls.ProxyCredentials;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelperEnvironment;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialModule;
 import com.google.devtools.build.lib.authandtls.credentialhelper.GetCredentialsResponse;
@@ -154,6 +155,9 @@ public final class RemoteModule extends BlazeModule {
   @Nullable private RemoteOutputChecker lastRemoteOutputChecker;
   @Nullable private String lastBuildId;
 
+  // Credentials for an HTTP --remote_proxy, from --credential_helper. Set per command.
+  private ProxyCredentials proxyCredentials = ProxyCredentials.NONE;
+
   private ChannelFactory channelFactory =
       new ChannelFactory() {
         @Override
@@ -170,7 +174,8 @@ public final class RemoteModule extends BlazeModule {
               proxy,
               options,
               interceptors.isEmpty() ? null : interceptors,
-              serviceConfig);
+              serviceConfig,
+              proxyCredentials);
         }
       };
 
@@ -258,6 +263,7 @@ public final class RemoteModule extends BlazeModule {
               remoteOptions,
               diskCachePath,
               credentials,
+              proxyCredentials,
               authAndTlsOptions,
               Preconditions.checkNotNull(env.getWorkingDirectory(), "workingDirectory"),
               digestUtil,
@@ -592,19 +598,27 @@ public final class RemoteModule extends BlazeModule {
 
     Credentials credentials;
     try {
+      CredentialHelperEnvironment credentialHelperEnvironment =
+          CredentialHelperEnvironment.newBuilder()
+              .setEventReporter(env.getReporter())
+              .setWorkspacePath(env.getWorkspace())
+              .setClientEnvironment(Suppliers.ofInstance(env.getClientEnv()))
+              .setHelperExecutionTimeout(authAndTlsOptions.getCredentialHelperTimeout())
+              .build();
       credentials =
           createCredentials(
-              CredentialHelperEnvironment.newBuilder()
-                  .setEventReporter(env.getReporter())
-                  .setWorkspacePath(env.getWorkspace())
-                  .setClientEnvironment(Suppliers.ofInstance(env.getClientEnv()))
-                  .setHelperExecutionTimeout(authAndTlsOptions.getCredentialHelperTimeout())
-                  .build(),
+              credentialHelperEnvironment,
               credentialModule.getCredentialCache(),
               env.getCommandLinePathFactory(),
               env.getRuntime().getFileSystem(),
               authAndTlsOptions,
               remoteOptions);
+      proxyCredentials =
+          GoogleAuthUtils.newProxyCredentials(
+              credentialHelperEnvironment,
+              credentialModule.getCredentialCache(),
+              env.getCommandLinePathFactory(),
+              authAndTlsOptions);
     } catch (IOException e) {
       handleInitFailure(env, e, Code.CREDENTIALS_INIT_FAILURE);
       return false;

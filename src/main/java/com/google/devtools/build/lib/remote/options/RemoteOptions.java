@@ -60,8 +60,10 @@ public abstract class RemoteOptions extends CommonRemoteOptions {
           a Unix domain socket (`unix:/path/to/socket`), or an HTTP proxy \
           (`http://[user:password@]host[:port]`) that Bazel asks to `CONNECT` to each remote \
           service, so the proxy resolves the services' host names. Credentials in the proxy's \
-          URL are sent with Basic authentication. HTTPS and SOCKS proxies are not supported. An \
-          empty value resets the flag to its default.
+          URL are sent with Basic authentication. Without them, the `--credential_helper` for \
+          the proxy's host is asked about `http://host:port` and its `Proxy-Authorization` \
+          header, if any, is sent; other headers it returns are not. HTTPS and SOCKS proxies are \
+          not supported. An empty value resets the flag to its default.
           """)
   public abstract String getRemoteProxy();
 

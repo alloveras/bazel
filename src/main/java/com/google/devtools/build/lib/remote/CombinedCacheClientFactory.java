@@ -21,6 +21,7 @@ import com.google.common.base.Ascii;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.authandtls.AuthAndTLSOptions;
+import com.google.devtools.build.lib.authandtls.ProxyCredentials;
 import com.google.devtools.build.lib.authandtls.RemoteProxy;
 import com.google.devtools.build.lib.remote.common.RemoteCacheClient;
 import com.google.devtools.build.lib.remote.disk.DiskCacheClient;
@@ -57,11 +58,35 @@ public final class CombinedCacheClientFactory {
       RemoteRetrier retrier,
       boolean checkActionResultIntegrity)
       throws IOException {
+    return create(
+        options,
+        diskCachePath,
+        creds,
+        ProxyCredentials.NONE,
+        authAndTlsOptions,
+        workingDirectory,
+        digestUtil,
+        retrier,
+        checkActionResultIntegrity);
+  }
+
+  public static CombinedCacheClient create(
+      RemoteOptions options,
+      @Nullable PathFragment diskCachePath,
+      @Nullable Credentials creds,
+      ProxyCredentials proxyCredentials,
+      AuthAndTLSOptions authAndTlsOptions,
+      Path workingDirectory,
+      DigestUtil digestUtil,
+      RemoteRetrier retrier,
+      boolean checkActionResultIntegrity)
+      throws IOException {
     Preconditions.checkNotNull(workingDirectory, "workingDirectory");
     RemoteCacheClient httpCacheClient = null;
     DiskCacheClient diskCacheClient = null;
     if (isHttpCache(options)) {
-      httpCacheClient = createHttp(options, creds, authAndTlsOptions, digestUtil, retrier);
+      httpCacheClient =
+          createHttp(options, creds, proxyCredentials, authAndTlsOptions, digestUtil, retrier);
     }
     if (diskCachePath != null) {
       diskCacheClient =
@@ -82,6 +107,7 @@ public final class CombinedCacheClientFactory {
   private static RemoteCacheClient createHttp(
       RemoteOptions options,
       Credentials creds,
+      ProxyCredentials proxyCredentials,
       AuthAndTLSOptions authAndTlsOptions,
       DigestUtil digestUtil,
       RemoteRetrier retrier) {
@@ -97,6 +123,7 @@ public final class CombinedCacheClientFactory {
       if (proxy instanceof RemoteProxy.Http httpProxy) {
         return HttpCacheClient.create(
             httpProxy,
+            proxyCredentials,
             uri,
             Math.toIntExact(options.getRemoteTimeout().toSeconds()),
             options.getRemoteMaxConnections(),

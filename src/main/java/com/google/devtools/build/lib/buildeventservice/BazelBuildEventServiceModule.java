@@ -27,6 +27,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.authandtls.AuthAndTLSOptions;
 import com.google.devtools.build.lib.authandtls.GoogleAuthUtils;
+import com.google.devtools.build.lib.authandtls.ProxyCredentials;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelperEnvironment;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialModule;
 import com.google.devtools.build.lib.buildeventservice.client.BuildEventServiceClient;
@@ -79,6 +80,8 @@ public class BazelBuildEventServiceModule
 
   private BuildEventServiceClient client;
   private BackendConfig config;
+  // Credentials for an HTTP --bes_proxy, from --credential_helper.
+  private ProxyCredentials proxyCredentials = ProxyCredentials.NONE;
 
   /**
    * Client environment of the most recently started command.
@@ -142,17 +145,25 @@ public class BazelBuildEventServiceModule
       checkState(config == null, "config should be null");
       checkState(client == null, "client should be null");
 
+      CredentialHelperEnvironment credentialHelperEnvironment =
+          CredentialHelperEnvironment.newBuilder()
+              .setEventReporter(env.getReporter())
+              .setWorkspacePath(env.getWorkspace())
+              .setClientEnvironment(this::latestClientEnv)
+              .setHelperExecutionTimeout(authAndTLSOptions.getCredentialHelperTimeout())
+              .build();
       Credentials credentials =
           GoogleAuthUtils.newCredentials(
-              CredentialHelperEnvironment.newBuilder()
-                  .setEventReporter(env.getReporter())
-                  .setWorkspacePath(env.getWorkspace())
-                  .setClientEnvironment(this::latestClientEnv)
-                  .setHelperExecutionTimeout(authAndTLSOptions.getCredentialHelperTimeout())
-                  .build(),
+              credentialHelperEnvironment,
               credentialModule.getCredentialCache(),
               env.getCommandLinePathFactory(),
               env.getRuntime().getFileSystem(),
+              newConfig.authAndTLSOptions());
+      proxyCredentials =
+          GoogleAuthUtils.newProxyCredentials(
+              credentialHelperEnvironment,
+              credentialModule.getCredentialCache(),
+              env.getCommandLinePathFactory(),
               newConfig.authAndTLSOptions());
 
       config = newConfig;
@@ -192,7 +203,8 @@ public class BazelBuildEventServiceModule
         config.besProxy(),
         config.authAndTLSOptions(),
         /* interceptors= */ null,
-        /* serviceConfig= */ null);
+        /* serviceConfig= */ null,
+        proxyCredentials);
   }
 
   @Override

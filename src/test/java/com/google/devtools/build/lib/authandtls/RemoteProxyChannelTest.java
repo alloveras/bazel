@@ -24,6 +24,7 @@ import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.netty.NettyServerBuilder;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.util.Base64;
 import java.util.concurrent.TimeUnit;
 import org.junit.After;
@@ -60,6 +61,11 @@ public final class RemoteProxyChannelTest {
   }
 
   private ManagedChannel newChannel(String target, String proxy) throws Exception {
+    return newChannel(target, proxy, ProxyCredentials.NONE);
+  }
+
+  private ManagedChannel newChannel(String target, String proxy, ProxyCredentials credentials)
+      throws Exception {
     channel =
         GoogleAuthUtils.newChannel(
             /* executor= */ null,
@@ -67,7 +73,8 @@ public final class RemoteProxyChannelTest {
             proxy,
             Options.getDefaults(AuthAndTLSOptions.class),
             /* interceptors= */ null,
-            /* serviceConfig= */ null);
+            /* serviceConfig= */ null,
+            credentials);
     return channel;
   }
 
@@ -164,12 +171,61 @@ public final class RemoteProxyChannelTest {
     InetSocketAddress target = InetSocketAddress.createUnresolved("cache.example.com", 443);
 
     HttpConnectProxiedSocketAddress proxied =
-        (HttpConnectProxiedSocketAddress) GoogleAuthUtils.httpProxyDetector(proxy).proxyFor(target);
+        (HttpConnectProxiedSocketAddress)
+            GoogleAuthUtils.httpProxyDetector(proxy, ProxyCredentials.NONE).proxyFor(target);
 
     assertThat(proxied.getTargetAddress()).isEqualTo(target);
     assertThat(proxied.getTargetAddress().isUnresolved()).isTrue();
     assertThat(proxied.getProxyAddress()).isEqualTo(new InetSocketAddress("127.0.0.1", 3128));
-    assertThat(proxied.getUsername()).isEqualTo("alice");
-    assertThat(proxied.getPassword()).isEqualTo("pw");
+    assertThat(proxied.getHeaders())
+        .containsExactly(
+            "Proxy-Authorization",
+            "Basic " + Base64.getEncoder().encodeToString("alice:pw".getBytes(UTF_8)));
+  }
+
+  @Test
+  public void httpProxy_sendsBasicCredentialsFromTheCredentialHelper() throws Exception {
+    try (TestConnectProxy proxy = TestConnectProxy.tunnelingTo("127.0.0.1")) {
+      String basic = Base64.getEncoder().encodeToString("helper:pw".getBytes(UTF_8));
+      String proxyUri = "http://127.0.0.1:" + proxy.port();
+      ProxyCredentials helper = uri -> uri.toString().equals(proxyUri) ? "Basic " + basic : null;
+
+      ManagedChannel channel =
+          newChannel("grpc://remote-cache.invalid:" + server.getPort(), proxyUri, helper);
+
+      assertThat(connect(channel)).isEqualTo(ConnectivityState.READY);
+      assertThat(proxy.requests().get(0).toLowerCase())
+          .contains(("proxy-authorization: Basic " + basic).toLowerCase());
+    }
+  }
+
+  @Test
+  public void httpProxy_sendsBearerCredentialsFromTheCredentialHelper() throws Exception {
+    try (TestConnectProxy proxy = TestConnectProxy.tunnelingTo("127.0.0.1")) {
+      ManagedChannel channel =
+          newChannel(
+              "grpc://remote-cache.invalid:" + server.getPort(),
+              "http://127.0.0.1:" + proxy.port(),
+              uri -> "Bearer proxy-token");
+
+      assertThat(connect(channel)).isEqualTo(ConnectivityState.READY);
+      assertThat(proxy.requests().get(0).toLowerCase())
+          .contains("proxy-authorization: bearer proxy-token");
+    }
+  }
+
+  @Test
+  public void httpProxyDetector_sendsTheHelpersProxyAuthorizationAsIs() throws Exception {
+    RemoteProxy.Http proxy = (RemoteProxy.Http) RemoteProxy.parse("http://127.0.0.1:3128");
+    ProxyCredentials helper =
+        uri -> uri.equals(URI.create("http://127.0.0.1:3128")) ? "Bearer proxy-token" : null;
+
+    HttpConnectProxiedSocketAddress proxied =
+        (HttpConnectProxiedSocketAddress)
+            GoogleAuthUtils.httpProxyDetector(proxy, helper)
+                .proxyFor(InetSocketAddress.createUnresolved("cache", 443));
+
+    assertThat(proxied.getHeaders()).containsExactly("Proxy-Authorization", "Bearer proxy-token");
+    assertThat(proxied.getUsername()).isNull();
   }
 }

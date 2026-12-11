@@ -22,6 +22,7 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URLDecoder;
+import java.util.Base64;
 import javax.annotation.Nullable;
 
 /**
@@ -33,7 +34,8 @@ import javax.annotation.Nullable;
  *   <li>{@code http://[user:password@]host[:port]}: an HTTP proxy. Bazel sends {@code CONNECT
  *       service-host:port} and talks to the service through the tunnel, so the proxy resolves the
  *       service's name. The port defaults to 80. Credentials in the URL are sent with Basic
- *       authentication.
+ *       authentication; without them, the {@code --credential_helper} for the proxy's host can
+ *       provide a {@code Proxy-Authorization} header (see {@link ProxyCredentials}).
  * </ul>
  */
 public sealed interface RemoteProxy {
@@ -48,6 +50,31 @@ public sealed interface RemoteProxy {
     /** The proxy's address, resolved now. */
     public InetSocketAddress resolvedAddress() {
       return new InetSocketAddress(host, port);
+    }
+
+    /**
+     * The URI credential helpers are asked about: {@code http://host:port}, always with the port.
+     */
+    public URI uri() {
+      try {
+        return new URI("http", null, host, port, null, null, null);
+      } catch (URISyntaxException e) {
+        throw new IllegalStateException(e);
+      }
+    }
+
+    /**
+     * Returns the {@code Proxy-Authorization} header to send, or null for none. Credentials in the
+     * proxy's URL take precedence over {@code credentials}.
+     */
+    @Nullable
+    public String proxyAuthorization(ProxyCredentials credentials) throws IOException {
+      if (username != null) {
+        return "Basic "
+            + Base64.getEncoder()
+                .encodeToString((username + ":" + Strings.nullToEmpty(password)).getBytes(UTF_8));
+      }
+      return credentials.proxyAuthorization(uri());
     }
 
     @Override

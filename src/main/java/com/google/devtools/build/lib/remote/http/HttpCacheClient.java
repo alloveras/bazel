@@ -24,7 +24,6 @@ import build.bazel.remote.execution.v2.ServerCapabilities;
 import build.bazel.remote.execution.v2.SymlinkAbsolutePathStrategy;
 import com.google.auth.Credentials;
 import com.google.common.base.Ascii;
-import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.flogger.GoogleLogger;
@@ -34,6 +33,7 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.authandtls.AuthAndTLSOptions;
+import com.google.devtools.build.lib.authandtls.ProxyCredentials;
 import com.google.devtools.build.lib.authandtls.RemoteProxy;
 import com.google.devtools.build.lib.remote.RemoteRetrier;
 import com.google.devtools.build.lib.remote.Retrier.ResultClassifier;
@@ -65,9 +65,11 @@ import io.netty.channel.pool.FixedChannelPool;
 import io.netty.channel.pool.SimpleChannelPool;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.channel.unix.DomainSocketAddress;
+import io.netty.handler.codec.http.DefaultHttpHeaders;
 import io.netty.handler.codec.http.HttpClientCodec;
 import io.netty.handler.codec.http.HttpContentDecompressor;
 import io.netty.handler.codec.http.HttpHeaderNames;
+import io.netty.handler.codec.http.HttpHeaders;
 import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpRequestEncoder;
 import io.netty.handler.codec.http.HttpResponse;
@@ -90,6 +92,7 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.net.URI;
@@ -219,7 +222,8 @@ public final class HttpCacheClient extends RemoteCacheClient {
         creds,
         authAndTlsOptions,
         null,
-        /* httpProxy= */ null);
+        /* httpProxy= */ null,
+        ProxyCredentials.NONE);
   }
 
   /**
@@ -228,6 +232,7 @@ public final class HttpCacheClient extends RemoteCacheClient {
    */
   public static HttpCacheClient create(
       RemoteProxy.Http proxy,
+      ProxyCredentials proxyCredentials,
       URI uri,
       int timeoutSeconds,
       int remoteMaxConnections,
@@ -251,7 +256,8 @@ public final class HttpCacheClient extends RemoteCacheClient {
         creds,
         authAndTlsOptions,
         /* socketAddress= */ null,
-        proxy);
+        proxy,
+        proxyCredentials);
   }
 
   public static HttpCacheClient create(
@@ -281,7 +287,8 @@ public final class HttpCacheClient extends RemoteCacheClient {
           creds,
           authAndTlsOptions,
           domainSocketAddress,
-          /* httpProxy= */ null);
+          /* httpProxy= */ null,
+          ProxyCredentials.NONE);
     } else if (Epoll.isAvailable()) {
       return new HttpCacheClient(
           EpollEventLoopGroup::new,
@@ -296,7 +303,8 @@ public final class HttpCacheClient extends RemoteCacheClient {
           creds,
           authAndTlsOptions,
           domainSocketAddress,
-          /* httpProxy= */ null);
+          /* httpProxy= */ null,
+          ProxyCredentials.NONE);
     } else {
       throw new Exception("Unix domain sockets are unsupported on this platform");
     }
@@ -315,7 +323,8 @@ public final class HttpCacheClient extends RemoteCacheClient {
       @Nullable final Credentials creds,
       AuthAndTLSOptions authAndTlsOptions,
       @Nullable SocketAddress socketAddress,
-      @Nullable RemoteProxy.Http httpProxy)
+      @Nullable RemoteProxy.Http httpProxy,
+      ProxyCredentials proxyCredentials)
       throws Exception {
     useTls = uri.getScheme().equals("https");
     if (uri.getPort() == -1) {
@@ -353,6 +362,9 @@ public final class HttpCacheClient extends RemoteCacheClient {
       // Don't resolve the unresolved cache address before connecting: the proxy handler replaces
       // it with the proxy's address and asks the proxy to connect to it.
       clientBootstrap.resolver(NoopAddressResolverGroup.INSTANCE);
+      // Fail now if the credential helper fails. This also caches its response, so the first
+      // channels, which are created on the event loop, don't wait for the helper to run.
+      httpProxy.proxyAuthorization(proxyCredentials);
     }
 
     ChannelPoolHandler channelPoolHandler =
@@ -373,13 +385,18 @@ public final class HttpCacheClient extends RemoteCacheClient {
             }
             if (httpProxy != null) {
               // Before the TLS handler, so that TLS runs inside the CONNECT tunnel.
+              String authorization;
+              try {
+                authorization = httpProxy.proxyAuthorization(proxyCredentials);
+              } catch (IOException e) {
+                throw new UncheckedIOException(e);
+              }
+              HttpHeaders proxyHeaders = new DefaultHttpHeaders();
+              if (authorization != null) {
+                proxyHeaders.set(HttpHeaderNames.PROXY_AUTHORIZATION, authorization);
+              }
               HttpProxyHandler proxyHandler =
-                  httpProxy.username() == null
-                      ? new HttpProxyHandler(httpProxy.resolvedAddress())
-                      : new HttpProxyHandler(
-                          httpProxy.resolvedAddress(),
-                          httpProxy.username(),
-                          Strings.nullToEmpty(httpProxy.password()));
+                  new HttpProxyHandler(httpProxy.resolvedAddress(), proxyHeaders);
               proxyHandler.setConnectTimeoutMillis(1000L * timeoutSeconds);
               p.addFirst("proxy-handler", proxyHandler);
             }

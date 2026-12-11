@@ -24,6 +24,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.authandtls.AuthAndTLSOptions;
+import com.google.devtools.build.lib.authandtls.ProxyCredentials;
 import com.google.devtools.build.lib.authandtls.RemoteProxy;
 import com.google.devtools.build.lib.authandtls.TestConnectProxy;
 import com.google.devtools.build.lib.exec.SpawnRunner.SpawnExecutionContext;
@@ -105,9 +106,14 @@ public final class HttpCacheClientProxyTest {
   }
 
   private HttpCacheClient client(String proxy) throws Exception {
+    return client(proxy, ProxyCredentials.NONE);
+  }
+
+  private HttpCacheClient client(String proxy, ProxyCredentials credentials) throws Exception {
     int port = ((InetSocketAddress) server.localAddress()).getPort();
     return HttpCacheClient.create(
         (RemoteProxy.Http) RemoteProxy.parse(proxy),
+        credentials,
         // .invalid never resolves (RFC 6761), so this only works if the proxy resolves it.
         new URI("http://http-cache.invalid:" + port),
         /* timeoutSeconds= */ 5,
@@ -157,6 +163,23 @@ public final class HttpCacheClientProxyTest {
           () -> client.uploadBlob(context, digest, data, /* force= */ false).get());
       assertThat(cacheContents).isEmpty();
       assertThat(proxy.requests()).isNotEmpty();
+    }
+  }
+
+  @Test
+  public void credentialHelper_canSendAnyProxyAuthorizationScheme() throws Exception {
+    try (TestConnectProxy proxy = TestConnectProxy.tunnelingTo("127.0.0.1")) {
+      String proxyUri = "http://127.0.0.1:" + proxy.port();
+      HttpCacheClient client =
+          client(proxyUri, uri -> uri.toString().equals(proxyUri) ? "Bearer proxy-token" : null);
+      ByteString data = ByteString.copyFrom("with a bearer token", UTF_8);
+      Digest digest = DIGEST_UTIL.compute(data.toByteArray());
+
+      client.uploadBlob(context, digest, data, /* force= */ false).get();
+
+      assertThat(cacheContents).containsKey("/cas/" + digest.getHash());
+      assertThat(proxy.requests().get(0).toLowerCase())
+          .contains("proxy-authorization: bearer proxy-token");
     }
   }
 }

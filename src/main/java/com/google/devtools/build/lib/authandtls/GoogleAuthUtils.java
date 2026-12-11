@@ -91,6 +91,24 @@ public final class GoogleAuthUtils {
       @Nullable List<ClientInterceptor> interceptors,
       @Nullable Map<String, ?> serviceConfig)
       throws IOException {
+    return newChannel(
+        executor, target, proxy, options, interceptors, serviceConfig, ProxyCredentials.NONE);
+  }
+
+  /**
+   * Create a new gRPC {@link ManagedChannel}, with credentials for an HTTP {@code proxy}.
+   *
+   * @throws IOException in case the channel can't be constructed.
+   */
+  public static ManagedChannel newChannel(
+      @Nullable Executor executor,
+      String target,
+      String proxy,
+      AuthAndTLSOptions options,
+      @Nullable List<ClientInterceptor> interceptors,
+      @Nullable Map<String, ?> serviceConfig,
+      ProxyCredentials proxyCredentials)
+      throws IOException {
     Preconditions.checkNotNull(target);
     Preconditions.checkNotNull(options);
 
@@ -105,7 +123,7 @@ public final class GoogleAuthUtils {
     String targetUrl = convertTargetScheme(target);
     try {
       NettyChannelBuilder builder =
-          newNettyChannelBuilder(targetUrl, proxy)
+          newNettyChannelBuilder(targetUrl, proxy, proxyCredentials)
               .executor(executor)
               // The server is trusted, so the default limit of 4 MiB on inbound messages only
               // breaks legitimately large messages such as the ActionResult of an action with
@@ -262,8 +280,8 @@ public final class GoogleAuthUtils {
     throw new IOException("Unix domain sockets are unsupported on this platform");
   }
 
-  private static NettyChannelBuilder newNettyChannelBuilder(String targetUrl, String proxy)
-      throws IOException {
+  private static NettyChannelBuilder newNettyChannelBuilder(
+      String targetUrl, String proxy, ProxyCredentials proxyCredentials) throws IOException {
     if (targetUrl.startsWith("unix:")) {
       return newUnixNettyChannelBuilder(targetUrl);
     }
@@ -277,15 +295,20 @@ public final class GoogleAuthUtils {
       // name is resolved by the proxy, not locally.
       return NettyChannelBuilder.forTarget(targetUrl)
           .defaultLoadBalancingPolicy("round_robin")
-          .proxyDetector(httpProxyDetector(http));
+          .proxyDetector(httpProxyDetector(http, proxyCredentials));
     }
 
     return newUnixNettyChannelBuilder(proxy).overrideAuthority(targetUrl);
   }
 
-  /** A gRPC proxy detector that sends every connection through {@code proxy}. */
+  /**
+   * A gRPC proxy detector that sends every connection through {@code proxy}, with the {@code
+   * Proxy-Authorization} header from the proxy's URL or from {@code credentials}. It looks up the
+   * credentials whenever gRPC resolves the target, so it picks up renewed credentials once Bazel's
+   * credential cache expires the old ones.
+   */
   @VisibleForTesting
-  static ProxyDetector httpProxyDetector(RemoteProxy.Http proxy) {
+  static ProxyDetector httpProxyDetector(RemoteProxy.Http proxy, ProxyCredentials credentials) {
     return target -> {
       if (!(target instanceof InetSocketAddress inetTarget)) {
         return null;
@@ -294,12 +317,15 @@ public final class GoogleAuthUtils {
           HttpConnectProxiedSocketAddress.newBuilder()
               .setProxyAddress(proxy.resolvedAddress())
               .setTargetAddress(inetTarget);
-      if (proxy.username() != null) {
-        builder.setUsername(proxy.username()).setPassword(Strings.nullToEmpty(proxy.password()));
+      String authorization = proxy.proxyAuthorization(credentials);
+      if (authorization != null) {
+        // Sent as is, so any scheme works, not just the Basic that setUsername() would build.
+        builder.setHeaders(Map.of(ProxyCredentials.PROXY_AUTHORIZATION, authorization));
       }
       return builder.build();
     };
   }
+
 
   /**
    * Create a new {@link CallCredentials} object from the authentication flags, or null if no flags
@@ -462,6 +488,31 @@ public final class GoogleAuthUtils {
       throw new IOException(
           "Failed to parse " + netrcFile.getPathString() + ": " + e.getMessage(), e);
     }
+  }
+
+  /**
+   * Creates the {@link ProxyCredentials} for {@code --remote_proxy} and {@code --bes_proxy}: the
+   * {@code Proxy-Authorization} header from the credential helper for the proxy's host. Unlike
+   * {@link #newCredentials}, there's no fallback to Google credentials or {@code .netrc}.
+   */
+  public static ProxyCredentials newProxyCredentials(
+      CredentialHelperEnvironment credentialHelperEnvironment,
+      Cache<URI, GetCredentialsResponse> credentialCache,
+      CommandLinePathFactory commandLinePathFactory,
+      AuthAndTLSOptions authAndTlsOptions)
+      throws IOException {
+    if (authAndTlsOptions.getCredentialHelpers().isEmpty()) {
+      return ProxyCredentials.NONE;
+    }
+    return ProxyCredentials.fromCredentials(
+        new CredentialHelperCredentials(
+            newCredentialHelperProvider(
+                credentialHelperEnvironment,
+                commandLinePathFactory,
+                authAndTlsOptions.getCredentialHelpers()),
+            credentialHelperEnvironment,
+            credentialCache,
+            /* fallbackCredentials= */ Optional.empty()));
   }
 
   public static CredentialHelperProvider newCredentialHelperProvider(
