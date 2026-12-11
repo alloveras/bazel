@@ -50,6 +50,8 @@ import io.netty.handler.codec.http.HttpServerCodec;
 import java.io.ByteArrayOutputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
@@ -157,6 +159,41 @@ public final class HttpCacheClientProxyTest {
           () -> client.uploadBlob(context, digest, data, /* force= */ false).get());
       assertThat(cacheContents).isEmpty();
       assertThat(proxy.requests()).isNotEmpty();
+    }
+  }
+
+  @Test
+  public void httpUnixProxy_uploadAndDownloadGoThroughTheSocket() throws Exception {
+    Path socket = Files.createTempFile(Path.of("/tmp"), "proxy", ".sock");
+    Files.delete(socket);
+    try (TestConnectProxy proxy = TestConnectProxy.tunnelingToOnUnixSocket(socket, "127.0.0.1")) {
+      int port = ((InetSocketAddress) server.localAddress()).getPort();
+      HttpCacheClient client =
+          HttpCacheClient.create(
+              (RemoteProxy.HttpUnix) RemoteProxy.parse("http+unix://" + socket),
+              new URI("http://http-cache.invalid:" + port),
+              /* timeoutSeconds= */ 5,
+              /* remoteMaxConnections= */ 0,
+              /* verifyDownloads= */ true,
+              ImmutableList.of(),
+              DIGEST_UTIL,
+              new RemoteRetrier(
+                  () -> RemoteRetrier.RETRIES_DISABLED,
+                  e -> Result.SUCCESS,
+                  MoreExecutors.listeningDecorator(Executors.newScheduledThreadPool(1)),
+                  Retrier.ALLOW_ALL_CALLS),
+              /* creds= */ null,
+              Options.getDefaults(AuthAndTLSOptions.class));
+      ByteString data = ByteString.copyFrom("through a socket", UTF_8);
+      Digest digest = DIGEST_UTIL.compute(data.toByteArray());
+
+      client.uploadBlob(context, digest, data, /* force= */ false).get();
+      ByteArrayOutputStream downloaded = new ByteArrayOutputStream();
+      client.downloadBlob(context, digest, downloaded).get();
+
+      assertThat(downloaded.toByteArray()).isEqualTo(data.toByteArray());
+      assertThat(proxy.requests().get(0))
+          .startsWith("CONNECT http-cache.invalid:" + port + " HTTP/1.1");
     }
   }
 }

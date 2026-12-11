@@ -19,11 +19,15 @@ import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import com.google.common.collect.ImmutableList;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.InetAddress;
-import java.net.ServerSocket;
-import java.net.Socket;
+import java.net.InetSocketAddress;
+import java.net.StandardProtocolFamily;
+import java.net.UnixDomainSocketAddress;
+import java.nio.ByteBuffer;
+import java.nio.channels.ServerSocketChannel;
+import java.nio.channels.SocketChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -31,35 +35,51 @@ import java.util.concurrent.Executors;
 import javax.annotation.Nullable;
 
 /**
- * A minimal HTTP {@code CONNECT} proxy for tests. It records each request's head and tunnels every
- * {@code CONNECT host:port} to {@code upstreamHost:port}, so tests can use host names that don't
- * resolve and check that the proxy, not Bazel, resolved them. With a null {@code upstreamHost} it
- * refuses every request with 502.
+ * A minimal HTTP {@code CONNECT} proxy for tests, listening on a TCP port or a Unix domain socket.
+ * It records each request's head and tunnels every {@code CONNECT host:port} to {@code
+ * upstreamHost:port}, so tests can use host names that don't resolve and check that the proxy, not
+ * Bazel, resolved them. With a null {@code upstreamHost} it refuses every request with 502.
  */
 public final class TestConnectProxy implements AutoCloseable {
-  private final ServerSocket server;
+  private final ServerSocketChannel server;
+  @Nullable private final Path socketPath;
   @Nullable private final String upstreamHost;
   private final List<String> requests = new ArrayList<>();
   private final ExecutorService threads = Executors.newCachedThreadPool();
 
-  private TestConnectProxy(@Nullable String upstreamHost) throws IOException {
-    this.server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+  private TestConnectProxy(@Nullable String upstreamHost, @Nullable Path socketPath)
+      throws IOException {
+    if (socketPath == null) {
+      server = ServerSocketChannel.open();
+      server.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+    } else {
+      server = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+      server.bind(UnixDomainSocketAddress.of(socketPath));
+    }
+    this.socketPath = socketPath;
     this.upstreamHost = upstreamHost;
     threads.execute(this::acceptLoop);
   }
 
   /** Starts a proxy that tunnels every {@code CONNECT} to the same port on {@code upstreamHost}. */
   public static TestConnectProxy tunnelingTo(String upstreamHost) throws IOException {
-    return new TestConnectProxy(upstreamHost);
+    return new TestConnectProxy(upstreamHost, null);
+  }
+
+  /** Like {@link #tunnelingTo}, but listening on the Unix domain socket {@code socketPath}. */
+  public static TestConnectProxy tunnelingToOnUnixSocket(Path socketPath, String upstreamHost)
+      throws IOException {
+    return new TestConnectProxy(upstreamHost, socketPath);
   }
 
   /** Starts a proxy that refuses every request. */
   public static TestConnectProxy refusing() throws IOException {
-    return new TestConnectProxy(null);
+    return new TestConnectProxy(null, null);
   }
 
-  public int port() {
-    return server.getLocalPort();
+  /** The TCP port the proxy listens on. */
+  public int port() throws IOException {
+    return ((InetSocketAddress) server.getLocalAddress()).getPort();
   }
 
   /** The heads of the requests received so far, with lines separated by "\n". */
@@ -68,9 +88,9 @@ public final class TestConnectProxy implements AutoCloseable {
   }
 
   private void acceptLoop() {
-    while (!server.isClosed()) {
+    while (server.isOpen()) {
       try {
-        Socket client = server.accept();
+        SocketChannel client = server.accept();
         threads.execute(() -> handle(client));
       } catch (IOException e) {
         return;
@@ -78,49 +98,63 @@ public final class TestConnectProxy implements AutoCloseable {
     }
   }
 
-  private void handle(Socket client) {
+  private void handle(SocketChannel client) {
     try (client) {
-      InputStream in = client.getInputStream();
-      OutputStream out = client.getOutputStream();
-      String head = readHead(in);
+      String head = readHead(client);
       synchronized (this) {
         requests.add(head);
       }
       String[] requestLine = head.split("\n", 2)[0].split(" ");
       if (upstreamHost == null || requestLine.length < 2 || !requestLine[0].equals("CONNECT")) {
-        out.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n".getBytes(ISO_8859_1));
+        write(client, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
         return;
       }
       int port = Integer.parseInt(requestLine[1].substring(requestLine[1].lastIndexOf(':') + 1));
-      try (Socket upstream = new Socket(upstreamHost, port)) {
-        out.write("HTTP/1.1 200 Connection Established\r\n\r\n".getBytes(ISO_8859_1));
-        out.flush();
-        threads.execute(() -> pipe(in, upstream));
-        upstream.getInputStream().transferTo(out);
+      try (SocketChannel upstream = SocketChannel.open(new InetSocketAddress(upstreamHost, port))) {
+        write(client, "HTTP/1.1 200 Connection Established\r\n\r\n");
+        threads.execute(() -> pipe(client, upstream));
+        pipe(upstream, client);
       }
     } catch (IOException e) {
       // The client or upstream went away.
     }
   }
 
-  private static void pipe(InputStream in, Socket upstream) {
+  private static void write(SocketChannel channel, String text) throws IOException {
+    ByteBuffer buffer = ByteBuffer.wrap(text.getBytes(ISO_8859_1));
+    while (buffer.hasRemaining()) {
+      channel.write(buffer);
+    }
+  }
+
+  /** Copies from {@code in} to {@code out} until {@code in} ends, then shuts down {@code out}. */
+  private static void pipe(SocketChannel in, SocketChannel out) {
+    ByteBuffer buffer = ByteBuffer.allocate(16 * 1024);
     try {
-      in.transferTo(upstream.getOutputStream());
-      upstream.shutdownOutput();
+      while (in.read(buffer) >= 0) {
+        buffer.flip();
+        while (buffer.hasRemaining()) {
+          out.write(buffer);
+        }
+        buffer.clear();
+      }
+      out.shutdownOutput();
     } catch (IOException e) {
       // Closed.
     }
   }
 
-  private static String readHead(InputStream in) throws IOException {
+  private static String readHead(SocketChannel in) throws IOException {
     ByteArrayOutputStream head = new ByteArrayOutputStream();
+    ByteBuffer oneByte = ByteBuffer.allocate(1);
     int matched = 0;
     byte[] end = {'\r', '\n', '\r', '\n'};
     while (matched < end.length) {
-      int b = in.read();
-      if (b < 0) {
+      oneByte.clear();
+      if (in.read(oneByte) < 0) {
         break;
       }
+      byte b = oneByte.get(0);
       head.write(b);
       matched = b == end[matched] ? matched + 1 : (b == '\r' ? 1 : 0);
     }
@@ -131,5 +165,8 @@ public final class TestConnectProxy implements AutoCloseable {
   public void close() throws IOException {
     server.close();
     threads.shutdownNow();
+    if (socketPath != null) {
+      Files.deleteIfExists(socketPath);
+    }
   }
 }

@@ -108,4 +108,20 @@ public final class RemoteProxyTest {
     IOException e = assertThrows(IOException.class, () -> RemoteProxy.parse(value));
     assertThat(e).hasMessageThat().contains(message);
   }
+
+  @Test
+  public void httpUnix() throws Exception {
+    assertThat(RemoteProxy.parse("http+unix:///tmp/proxy.sock"))
+        .isEqualTo(new RemoteProxy.HttpUnix("/tmp/proxy.sock"));
+    assertThat(RemoteProxy.parse("http+unix:/tmp/proxy.sock"))
+        .isEqualTo(new RemoteProxy.HttpUnix("/tmp/proxy.sock"));
+  }
+
+  @Test
+  public void httpUnix_unsupported() {
+    assertUnsupported("http+unix:tmp/proxy.sock", "needs an absolute socket path");
+    assertUnsupported("http+unix://alice:pw@/tmp/proxy.sock", "needs an absolute socket path");
+    assertRedacted(
+        "http+unix://alice:s3cret@/tmp/proxy.sock", "'http+unix://[redacted]@/tmp/proxy.sock'");
+  }
 }

@@ -23,7 +23,10 @@ import io.grpc.HttpConnectProxiedSocketAddress;
 import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.netty.NettyServerBuilder;
+import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Base64;
 import java.util.concurrent.TimeUnit;
 import org.junit.After;
@@ -171,5 +174,25 @@ public final class RemoteProxyChannelTest {
     assertThat(proxied.getProxyAddress()).isEqualTo(new InetSocketAddress("127.0.0.1", 3128));
     assertThat(proxied.getUsername()).isEqualTo("alice");
     assertThat(proxied.getPassword()).isEqualTo("pw");
+  }
+
+  @Test
+  public void httpUnixProxy_tunnelsToTheTargetThroughTheSocket() throws Exception {
+    Path socket = newSocketPath();
+    try (TestConnectProxy proxy = TestConnectProxy.tunnelingToOnUnixSocket(socket, "127.0.0.1")) {
+      ManagedChannel channel =
+          newChannel("grpc://remote-cache.invalid:" + server.getPort(), "http+unix://" + socket);
+
+      assertThat(connect(channel)).isEqualTo(ConnectivityState.READY);
+      assertThat(proxy.requests().get(0))
+          .startsWith("CONNECT remote-cache.invalid:" + server.getPort() + " HTTP/1.1");
+    }
+  }
+
+  /** A path for a Unix domain socket, short enough for the OS's limit. */
+  private static Path newSocketPath() throws IOException {
+    Path path = Files.createTempFile(Path.of("/tmp"), "proxy", ".sock");
+    Files.delete(path);
+    return path;
   }
 }

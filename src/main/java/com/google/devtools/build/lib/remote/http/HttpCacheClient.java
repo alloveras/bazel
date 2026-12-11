@@ -14,6 +14,7 @@
 package com.google.devtools.build.lib.remote.http;
 
 import static com.google.devtools.build.lib.util.StringEncoding.internalToPlatform;
+import static com.google.devtools.build.lib.util.StringEncoding.internalToUnicode;
 import static com.google.devtools.build.lib.util.StringEncoding.platformToInternal;
 
 import build.bazel.remote.execution.v2.ActionCacheUpdateCapabilities;
@@ -254,6 +255,57 @@ public final class HttpCacheClient extends RemoteCacheClient {
         proxy);
   }
 
+  /**
+   * Creates a client that reaches the cache through an HTTP proxy that listens on a Unix domain
+   * socket, by sending {@code CONNECT} for the cache's host and port.
+   */
+  public static HttpCacheClient create(
+      RemoteProxy.HttpUnix proxy,
+      URI uri,
+      int timeoutSeconds,
+      int remoteMaxConnections,
+      boolean verifyDownloads,
+      ImmutableList<Entry<String, String>> extraHttpHeaders,
+      DigestUtil digestUtil,
+      RemoteRetrier retrier,
+      @Nullable final Credentials creds,
+      AuthAndTLSOptions authAndTlsOptions)
+      throws Exception {
+    if (KQueue.isAvailable()) {
+      return new HttpCacheClient(
+          KQueueEventLoopGroup::new,
+          KQueueDomainSocketChannel.class,
+          uri,
+          timeoutSeconds,
+          remoteMaxConnections,
+          verifyDownloads,
+          extraHttpHeaders,
+          digestUtil,
+          retrier,
+          creds,
+          authAndTlsOptions,
+          /* socketAddress= */ null,
+          proxy);
+    } else if (Epoll.isAvailable()) {
+      return new HttpCacheClient(
+          EpollEventLoopGroup::new,
+          EpollDomainSocketChannel.class,
+          uri,
+          timeoutSeconds,
+          remoteMaxConnections,
+          verifyDownloads,
+          extraHttpHeaders,
+          digestUtil,
+          retrier,
+          creds,
+          authAndTlsOptions,
+          /* socketAddress= */ null,
+          proxy);
+    } else {
+      throw new Exception("Unix domain sockets are unsupported on this platform");
+    }
+  }
+
   public static HttpCacheClient create(
       DomainSocketAddress domainSocketAddress,
       URI uri,
@@ -315,7 +367,7 @@ public final class HttpCacheClient extends RemoteCacheClient {
       @Nullable final Credentials creds,
       AuthAndTLSOptions authAndTlsOptions,
       @Nullable SocketAddress socketAddress,
-      @Nullable RemoteProxy.Http httpProxy)
+      @Nullable RemoteProxy httpProxy)
       throws Exception {
     useTls = uri.getScheme().equals("https");
     if (uri.getPort() == -1) {
@@ -373,13 +425,7 @@ public final class HttpCacheClient extends RemoteCacheClient {
             }
             if (httpProxy != null) {
               // Before the TLS handler, so that TLS runs inside the CONNECT tunnel.
-              HttpProxyHandler proxyHandler =
-                  httpProxy.username() == null
-                      ? new HttpProxyHandler(httpProxy.resolvedAddress())
-                      : new HttpProxyHandler(
-                          httpProxy.resolvedAddress(),
-                          httpProxy.username(),
-                          Strings.nullToEmpty(httpProxy.password()));
+              HttpProxyHandler proxyHandler = newProxyHandler(httpProxy);
               proxyHandler.setConnectTimeoutMillis(1000L * timeoutSeconds);
               p.addFirst("proxy-handler", proxyHandler);
             }
@@ -396,6 +442,18 @@ public final class HttpCacheClient extends RemoteCacheClient {
     this.verifyDownloads = verifyDownloads;
     this.digestUtil = digestUtil;
     this.retrier = retrier;
+  }
+
+  /** Returns the handler that sends {@code CONNECT} through {@code proxy}. */
+  private static HttpProxyHandler newProxyHandler(RemoteProxy proxy) {
+    if (proxy instanceof RemoteProxy.HttpUnix httpUnix) {
+      return new HttpProxyHandler(new DomainSocketAddress(internalToUnicode(httpUnix.path())));
+    }
+    RemoteProxy.Http http = (RemoteProxy.Http) proxy;
+    return http.username() == null
+        ? new HttpProxyHandler(http.resolvedAddress())
+        : new HttpProxyHandler(
+            http.resolvedAddress(), http.username(), Strings.nullToEmpty(http.password()));
   }
 
   /**

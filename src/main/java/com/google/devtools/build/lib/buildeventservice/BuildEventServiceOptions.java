@@ -215,8 +215,9 @@ public abstract class BuildEventServiceOptions extends OptionsBase {
       help =
           """
           Connect to the Build Event Service through a proxy: a Unix domain socket
-          (`unix:/path/to/socket`), or an HTTP proxy (`http://[user:password@]host[:port]`) that
-          Bazel asks to `CONNECT` to the service. See `--remote_proxy`.
+          (`unix:/path/to/socket`), or an HTTP proxy (`http://[user:password@]host[:port]` or
+          `http+unix:///path/to/socket`) that Bazel asks to `CONNECT` to the service. See
+          `--remote_proxy`.
           """)
   public abstract String getBesProxy();
 

@@ -121,8 +121,11 @@ public final class GoogleAuthUtils {
         builder.keepAliveWithoutCalls(true);
       }
       // TCP keepalive options only apply to TCP connections, including one to an HTTP proxy.
+      RemoteProxy parsedProxy = RemoteProxy.parse(proxy);
       boolean isUnixSocketChannel =
-          targetUrl.startsWith("unix:") || RemoteProxy.parse(proxy) instanceof RemoteProxy.Unix;
+          targetUrl.startsWith("unix:")
+              || parsedProxy instanceof RemoteProxy.Unix
+              || parsedProxy instanceof RemoteProxy.HttpUnix;
       if (options.getGrpcTcpKeepalive() && !isUnixSocketChannel) {
         builder.withOption(ChannelOption.SO_KEEPALIVE, true);
         boolean epoll = Epoll.isAvailable();
@@ -248,10 +251,14 @@ public final class GoogleAuthUtils {
   private static NettyChannelBuilder newUnixNettyChannelBuilder(String target) throws IOException {
     DomainSocketAddress address =
         new DomainSocketAddress(internalToUnicode(target.replaceFirst("^unix:", "")));
-    NettyChannelBuilder builder =
-        NettyChannelBuilder.forAddress(address)
-            .eventLoopGroup(getEventLoopGroup())
-            .overrideAuthority("localhost");
+    return withDomainSocketChannel(
+        NettyChannelBuilder.forAddress(address).overrideAuthority("localhost"));
+  }
+
+  /** Makes {@code builder} connect over Unix domain sockets. */
+  private static NettyChannelBuilder withDomainSocketChannel(NettyChannelBuilder builder)
+      throws IOException {
+    builder.eventLoopGroup(getEventLoopGroup());
     if (KQueue.isAvailable()) {
       return builder.channelType(KQueueDomainSocketChannel.class);
     }
@@ -278,6 +285,22 @@ public final class GoogleAuthUtils {
       return NettyChannelBuilder.forTarget(targetUrl)
           .defaultLoadBalancingPolicy("round_robin")
           .proxyDetector(httpProxyDetector(http));
+    }
+    if (remoteProxy instanceof RemoteProxy.HttpUnix httpUnix) {
+      // Connect to the proxy's socket, and send CONNECT for the target through it.
+      DomainSocketAddress proxyAddress =
+          new DomainSocketAddress(internalToUnicode(httpUnix.path()));
+      return withDomainSocketChannel(
+          NettyChannelBuilder.forTarget(targetUrl)
+              .defaultLoadBalancingPolicy("round_robin")
+              .proxyDetector(
+                  target ->
+                      target instanceof InetSocketAddress inetTarget
+                          ? HttpConnectProxiedSocketAddress.newBuilder()
+                              .setProxyAddress(proxyAddress)
+                              .setTargetAddress(inetTarget)
+                              .build()
+                          : null));
     }
 
     return newUnixNettyChannelBuilder(proxy).overrideAuthority(targetUrl);

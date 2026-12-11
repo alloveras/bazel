@@ -107,6 +107,19 @@ public final class CombinedCacheClientFactory {
             creds,
             authAndTlsOptions);
       }
+      if (proxy instanceof RemoteProxy.HttpUnix httpUnix) {
+        return HttpCacheClient.create(
+            httpUnix,
+            uri,
+            Math.toIntExact(options.getRemoteTimeout().toSeconds()),
+            options.getRemoteMaxConnections(),
+            options.getRemoteVerifyDownloads(),
+            effectiveHeaders(options),
+            digestUtil,
+            retrier,
+            creds,
+            authAndTlsOptions);
+      }
       if (proxy != null) {
         if (options.getRemoteProxy().startsWith("unix:")) {
           return HttpCacheClient.create(

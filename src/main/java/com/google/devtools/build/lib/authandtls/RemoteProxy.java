@@ -34,12 +34,22 @@ import javax.annotation.Nullable;
  *       service-host:port} and talks to the service through the tunnel, so the proxy resolves the
  *       service's name. The port defaults to 80. Credentials in the URL are sent with Basic
  *       authentication.
+ *   <li>{@code http+unix:///path/to/socket}: the same, for an HTTP proxy that listens on a Unix
+ *       domain socket.
  * </ul>
  */
 public sealed interface RemoteProxy {
 
   /** Connect through a Unix domain socket. */
   record Unix(String path) implements RemoteProxy {}
+
+  /** Tunnel with {@code CONNECT} through an HTTP proxy that listens on a Unix domain socket. */
+  record HttpUnix(String path) implements RemoteProxy {
+    @Override
+    public String toString() {
+      return "http+unix://" + path;
+    }
+  }
 
   /** Tunnel through an HTTP proxy with {@code CONNECT}. */
   record Http(String host, int port, @Nullable String username, @Nullable String password)
@@ -69,6 +79,14 @@ public sealed interface RemoteProxy {
     }
     if (value.startsWith("unix:")) {
       return new Unix(value.replaceFirst("^unix:(//)?", ""));
+    }
+    if (value.startsWith("http+unix:")) {
+      String path = value.replaceFirst("^http\\+unix:(//)?", "");
+      if (!path.startsWith("/")) {
+        throw new IOException(
+            unsupported(value, "http+unix: needs an absolute socket path and no credentials"));
+      }
+      return new HttpUnix(path);
     }
     URI uri;
     try {
@@ -114,8 +132,8 @@ public sealed interface RemoteProxy {
 
   private static String unsupported(String value, String reason) {
     return String.format(
-        "Remote proxy unsupported: '%s' (%s). Use unix:/path/to/socket or"
-            + " http://[user:password@]host[:port].",
+        "Remote proxy unsupported: '%s' (%s). Use unix:/path/to/socket,"
+            + " http://[user:password@]host[:port] or http+unix:///path/to/socket.",
         redact(value), reason);
   }
 
