@@ -58,6 +58,10 @@ jmods_archive=${5:-}
 if [ -n "$jmods_archive" ]; then
   jmods_archive=$(cd "$(dirname "$jmods_archive")" && echo "$(pwd)/$(basename "$jmods_archive")")
 fi
+# The tar to extract tarballs with, set by the genrules that run this script: a
+# hermetic bsdtar, which needs no gzip binary, or else the host's tar.
+tar=${TAR:?TAR must be set to the path of a tar binary}
+tar=$(cd "$(dirname "$tar")" && echo "$(pwd)/$(basename "$tar")")
 
 UNAME=$(uname -s | tr 'A-Z' 'a-z')
 # Options for the JVM that runs the Bazel server, which are either required or
@@ -92,7 +96,7 @@ extract_jdk() {
     # files to the owner stored in the archive - it will try to do that when
     # running as root, but fail when running inside Docker, so we explicitly
     # disable it.
-    tar xf "$archive" --no-same-owner -C "$dir"
+    "$tar" xf "$archive" --no-same-owner -C "$dir"
   fi
 }
 
@@ -150,7 +154,12 @@ if [ ! -f jmods/java.base.jmod ]; then
       mv jmods_tmp/*.jmod jmods/
       rm -rf jmods_tmp
     else
-      tar xf "$jmods_archive" --no-same-owner --strip-components=1 -C jmods --wildcards '*.jmod'
+      # Extract everything and keep the jmod files: a member pattern would need
+      # --wildcards with GNU tar, which bsdtar doesn't accept.
+      mkdir jmods_tmp
+      "$tar" xf "$jmods_archive" --no-same-owner --strip-components=1 -C jmods_tmp
+      mv jmods_tmp/*.jmod jmods/
+      rm -rf jmods_tmp
     fi
   else
     echo >&2 "ERROR: Full JDK does not contain jmods/java.base.jmod and no" \

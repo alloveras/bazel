@@ -48,6 +48,19 @@ bazel_dep(name = "zstd-jni", version = "1.5.6-9.bcr.2")
 # platforms from any host. Enabled by default in .bazelrc.
 bazel_dep(name = "llvm", version = "0.8.27")
 
+# Hermetic bsdtar used to extract the JDKs that Bazel embeds. Unlike GNU tar, it
+# decompresses archives itself, without a gzip binary on the host. On exec
+# platforms that @tar.bzl has no bsdtar for, the host's tar is used instead.
+bazel_dep(name = "tar.bzl", version = "0.10.4")
+
+tar_toolchains = use_extension("@tar.bzl//tar:extensions.bzl", "toolchains")
+use_repo(tar_toolchains, "bsd_tar_toolchains")
+
+register_toolchains(
+    "@bsd_tar_toolchains//:all",
+    "//src:host_tar_toolchain",
+)
+
 # The starlark rules in @rules_cc are hidden behind macros but docgen needs to
 # load the rule class directly, so we need to expose the cc_compatibility_proxy
 # repo for access to the symbols

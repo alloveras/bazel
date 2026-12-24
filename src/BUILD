@@ -5,6 +5,7 @@ load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_java//java:java_binary.bzl", "java_binary")
 load("@rules_python//python:defs.bzl", "py_binary", "py_library")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@tar.bzl//tar/toolchain:toolchain.bzl", "tar_toolchain")
 load("//scripts:rust_bootstrap.bzl", "rust_bootstrap_bundle")
 load("//src:release_archive.bzl", "minimum_java_compilation_runtime_filegroup", "minimum_java_runtime_filegroup", "release_archive")
 load("//tools/res:winsdk_toolchain.bzl", "WINDOWS_RESOURCE_COMPILER_TOOLCHAIN_TYPE", "windows_resource_compiler_toolchain")
@@ -210,6 +211,20 @@ sh_binary(
     ],
 )
 
+# The host's tar, for exec platforms that @tar.bzl has no bsdtar for (such as
+# Linux on ppc64le, s390x or riscv64). Registered after @tar.bzl's toolchains in
+# MODULE.bazel, so that it's only used when none of them match.
+tar_toolchain(
+    name = "host_tar",
+    binary = "host_tar.sh",
+)
+
+toolchain(
+    name = "host_tar_toolchain",
+    toolchain = ":host_tar",
+    toolchain_type = "@tar.bzl//tar/toolchain:type",
+)
+
 # The jlink tool must have the same build as the target JDK. When cross-jlinking
 # the Windows arm64 runtime on a Windows x64 host, jdk_for_jlink (the host's
 # embedded JDK) is Azul Zulu and would not match the BellSoft target, so a
@@ -245,6 +260,11 @@ _JMODS_ARG = select({
     for condition, repo in _JMODS_REPOS.items()
 } | {"//conditions:default": ""})
 
+# minimize_jdk.sh extracts the JDK archives with the exec platform's tar
+# toolchain: a hermetic bsdtar, which needs no gzip binary, or else the host's
+# tar (see :host_tar_toolchain).
+_MINIMIZE_JDK = "TAR=$(execpath @bsd_tar_toolchains//:resolved_toolchain) $(location :minimize_jdk)"
+
 genrule(
     name = "embedded_jdk_minimal",
     srcs = [
@@ -252,8 +272,11 @@ genrule(
         ":jdeps_modules.golden",
     ] + _JMODS_SRCS,
     outs = ["minimal_jdk.zip"],
-    cmd = "$(location :minimize_jdk) " + _JLINK_TOOL_LOCATION + " $(location :embedded_jdk_vanilla) $(location :jdeps_modules.golden) $@" + _JMODS_ARG,
-    tools = [":minimize_jdk"] + _JLINK_TOOL,
+    cmd = _MINIMIZE_JDK + " " + _JLINK_TOOL_LOCATION + " $(location :embedded_jdk_vanilla) $(location :jdeps_modules.golden) $@" + _JMODS_ARG,
+    tools = [
+        ":minimize_jdk",
+        "@bsd_tar_toolchains//:resolved_toolchain",
+    ] + _JLINK_TOOL,
     visibility = ["//src/test/shell/bazel:__pkg__"],
 )
 
@@ -264,8 +287,11 @@ genrule(
         ":jdeps_modules.golden",
     ] + _JMODS_SRCS,
     outs = ["allmodules_jdk.zip"],
-    cmd = "$(location :minimize_jdk) --allmodules " + _JLINK_TOOL_LOCATION + " $(location :embedded_jdk_vanilla) $(location :jdeps_modules.golden) $@" + _JMODS_ARG,
-    tools = [":minimize_jdk"] + _JLINK_TOOL,
+    cmd = _MINIMIZE_JDK + " --allmodules " + _JLINK_TOOL_LOCATION + " $(location :embedded_jdk_vanilla) $(location :jdeps_modules.golden) $@" + _JMODS_ARG,
+    tools = [
+        ":minimize_jdk",
+        "@bsd_tar_toolchains//:resolved_toolchain",
+    ] + _JLINK_TOOL,
     visibility = ["//src/test/shell/bazel:__pkg__"],
 )
 
