@@ -1321,6 +1321,7 @@ public class HttpCacheClientTest {
 
     assertThat(engine.getNeedClientAuth()).isTrue();
   }
+
   @Test
   public void isChannelPipelineEmpty_nullFirstContext_returnsTrue() throws Exception {
     HttpCacheClient client =
@@ -1435,5 +1436,19 @@ public class HttpCacheClientTest {
     } finally {
       testServer.stop(server);
     }
+  }
+
+  @Test
+  public void resultClassifier_ioExceptionWithoutMessage_isPermanentFailure() {
+    assertThat(HttpCacheClient.HTTP_RESULT_CLASSIFIER.test(new IOException()))
+        .isEqualTo(Result.PERMANENT_FAILURE);
+  }
+
+  @Test
+  public void resultClassifier_connectionReset_isTransientFailure() {
+    assertThat(
+            HttpCacheClient.HTTP_RESULT_CLASSIFIER.test(
+                new IOException("Connection reset by peer")))
+        .isEqualTo(Result.TRANSIENT_FAILURE);
   }
 }
