@@ -177,6 +177,30 @@ public class CombinedCacheClientFactoryTest {
   }
 
   @Test
+  public void createHttpCacheFailsWithInvalidTlsCertificate() throws Exception {
+    remoteOptions.setRemoteCache("https://doesnotexist.com");
+    AuthAndTLSOptions invalidCertificate =
+        Options.parse(AuthAndTLSOptions.class, "--tls_certificate=/does/not/exist.crt")
+            .getOptions();
+
+    assertThat(
+            assertThrows(
+                IOException.class,
+                () ->
+                    CombinedCacheClientFactory.create(
+                        remoteOptions,
+                        remoteOptions.getDiskCachePath(workingDirectory),
+                        /* creds= */ null,
+                        invalidCertificate,
+                        workingDirectory,
+                        digestUtil,
+                        retrier,
+                        /* checkActionResultIntegrity= */ true)))
+        .hasMessageThat()
+        .contains("/does/not/exist.crt");
+  }
+
+  @Test
   public void createHttpCacheWithoutProxy() throws IOException {
     remoteOptions.setRemoteCache("http://doesnotexist.com");
 

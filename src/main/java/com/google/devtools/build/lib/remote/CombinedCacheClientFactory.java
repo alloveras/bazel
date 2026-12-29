@@ -83,7 +83,8 @@ public final class CombinedCacheClientFactory {
       Credentials creds,
       AuthAndTLSOptions authAndTlsOptions,
       DigestUtil digestUtil,
-      RemoteRetrier retrier) {
+      RemoteRetrier retrier)
+      throws IOException {
     Preconditions.checkNotNull(options.getRemoteCache(), "remoteCache");
 
     try {
@@ -121,6 +122,9 @@ public final class CombinedCacheClientFactory {
             creds,
             authAndTlsOptions);
       }
+    } catch (IOException e) {
+      // E.g. an unreadable --tls_certificate, which RemoteModule reports like other init failures.
+      throw e;
     } catch (Exception e) {
       throw new RuntimeException(e);
     }
