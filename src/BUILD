@@ -6,6 +6,7 @@ load("@rules_java//java:java_binary.bzl", "java_binary")
 load("@rules_python//python:defs.bzl", "py_binary", "py_library")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//scripts:rust_bootstrap.bzl", "rust_bootstrap_bundle")
+load("//src:minimize_jdk.bzl", "minimize_jdk")
 load("//src:release_archive.bzl", "minimum_java_compilation_runtime_filegroup", "minimum_java_runtime_filegroup", "release_archive")
 load("//tools/res:winsdk_toolchain.bzl", "WINDOWS_RESOURCE_COMPILER_TOOLCHAIN_TYPE", "windows_resource_compiler_toolchain")
 load(":bazel_binary.bzl", "bazel_binary")
@@ -195,19 +196,18 @@ cc_binary(
     visibility = ["//src/java_tools:__subpackages__"],
 )
 
-sh_binary(
-    name = "minimize_jdk",
-    srcs = ["minimize_jdk.sh"],
-    data = select({
+# The tools that patch the app manifest of java.exe, which only run on Windows.
+# minimize_jdk depends on this in the exec configuration, so it selects on the
+# exec platform.
+filegroup(
+    name = "manifest_tools",
+    srcs = select({
         "@platforms//os:windows": [
             ":read_manifest",
             ":write_manifest",
         ],
         "//conditions:default": [],
     }),
-    deps = [
-        "@bazel_tools//tools/bash/runfiles",
-    ],
 )
 
 # The jlink tool must have the same build as the target JDK. When cross-jlinking
@@ -218,13 +218,8 @@ sh_binary(
 # platform even though the selected tool is built for (and runs on) the exec
 # platform.
 _JLINK_TOOL = select({
-    "//src/conditions:windows_arm64": ["@openjdk_win_arm64_jlink_tool//file"],
-    "//conditions:default": [":jdk_for_jlink"],
-})
-
-_JLINK_TOOL_LOCATION = select({
-    "//src/conditions:windows_arm64": "$(location @openjdk_win_arm64_jlink_tool//file)",
-    "//conditions:default": "$(location :jdk_for_jlink)",
+    "//src/conditions:windows_arm64": "@openjdk_win_arm64_jlink_tool//file",
+    "//conditions:default": ":jdk_for_jlink",
 })
 
 # Temurin distributions omit JMODs from the JDK archive. Supply the matching
@@ -235,37 +230,29 @@ _JMODS_REPOS = {
     "//src/conditions:linux_s390x": "@openjdk_linux_s390x_jmods//file",
 }
 
-_JMODS_SRCS = select({
-    condition: [repo]
+_JMODS = select({
+    condition: repo
     for condition, repo in _JMODS_REPOS.items()
-} | {"//conditions:default": []})
+} | {"//conditions:default": None})
 
-_JMODS_ARG = select({
-    condition: " $(location %s)" % repo
-    for condition, repo in _JMODS_REPOS.items()
-} | {"//conditions:default": ""})
-
-genrule(
+minimize_jdk(
     name = "embedded_jdk_minimal",
-    srcs = [
-        ":embedded_jdk_vanilla",
-        ":jdeps_modules.golden",
-    ] + _JMODS_SRCS,
-    outs = ["minimal_jdk.zip"],
-    cmd = "$(location :minimize_jdk) " + _JLINK_TOOL_LOCATION + " $(location :embedded_jdk_vanilla) $(location :jdeps_modules.golden) $@" + _JMODS_ARG,
-    tools = [":minimize_jdk"] + _JLINK_TOOL,
+    out = "minimal_jdk.zip",
+    jdk = ":embedded_jdk_vanilla",
+    jlink_jdk = _JLINK_TOOL,
+    jmods = _JMODS,
+    modules = ":jdeps_modules.golden",
     visibility = ["//src/test/shell/bazel:__pkg__"],
 )
 
-genrule(
+minimize_jdk(
     name = "embedded_jdk_allmodules",
-    srcs = [
-        ":embedded_jdk_vanilla",
-        ":jdeps_modules.golden",
-    ] + _JMODS_SRCS,
-    outs = ["allmodules_jdk.zip"],
-    cmd = "$(location :minimize_jdk) --allmodules " + _JLINK_TOOL_LOCATION + " $(location :embedded_jdk_vanilla) $(location :jdeps_modules.golden) $@" + _JMODS_ARG,
-    tools = [":minimize_jdk"] + _JLINK_TOOL,
+    out = "allmodules_jdk.zip",
+    all_modules = True,
+    jdk = ":embedded_jdk_vanilla",
+    jlink_jdk = _JLINK_TOOL,
+    jmods = _JMODS,
+    modules = ":jdeps_modules.golden",
     visibility = ["//src/test/shell/bazel:__pkg__"],
 )
 
@@ -394,6 +381,7 @@ filegroup(
         "//src/java_tools/import_deps_checker:srcs",
         "//src/java_tools/junitrunner:srcs",
         "//src/java_tools/junitrunner/javatests/com/google/testing/coverage:srcs",
+        "//src/java_tools/minimize_jdk:srcs",
         "//src/java_tools/singlejar:srcs",
         "//src/main/cpp:srcs",
         "//src/main/java/com/google/devtools/build/docgen:srcs",

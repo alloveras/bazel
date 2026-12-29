@@ -636,7 +636,7 @@ map<string, EnvVarValue> PrepareEnvironmentForJvm() {
   // filenames, environment variables, etc. The approach differs by OS:
   // - On macOS, the JVM always uses UTF-8, so we don't need to do anything.
   // - On Windows, the JVM uses the system code page to determine the encoding.
-  //   For the embedded JDK, we force this to UTF-8 in minimize_jdk.sh.
+  //   For the embedded JDK, we force this to UTF-8 in MinimizeJdk.java.
   // - On Linux, the JVM goes through the regular locale mechanism. In
   //   particular, we can only force UTF-8 if we can find a locale that supports
   //   it. Furthermore, for backwards compatibility with setups using other
